@@ -116,6 +116,8 @@ if command -v aws >/dev/null; then
   alias aws_ls_all="aws s3 ls --human-readable --summarize --recursive"
 fi
 
+bindkey -e
+
 # ============================================================
 # TOOLS
 # ============================================================
