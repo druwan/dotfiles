@@ -20,7 +20,7 @@ MOUNT_POINT="/mnt/pvc"
 IMMICH_PVC_NAME="immich-library-pvc-v2"
 LOCAL_MIRROR="/media/hdd/backups/immich-photos"
 
-log "config: NAS_HOST=$NAS_HOST MOUNT_POINT=$MOUNT_POINT LOCAL_MIRROR=$LOCAL_MIRROR" IMMICH_PVC_NAME="$IMMICH"
+log "config: NAS_HOST=$NAS_HOST MOUNT_POINT=$MOUNT_POINT LOCAL_MIRROR=$LOCAL_MIRROR" IMMICH_PVC_NAME="$IMMICH_PVC_NAME"
 
 mkdir -p "$LOCAL_MIRROR"
 log "local mirror dir free space: $(df -h "$LOCAL_MIRROR" | awk 'NR==2 {print $4}')"
