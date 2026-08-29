@@ -16,7 +16,7 @@ trap 'RC=$?; DUR=$(( $(date +%s) - START_TS )); log "=== finished, exit=$RC, dur
 log "=== starting mirror ==="
 
 NAS_HOST="192.168.1.83"
-MOUNT_POINT="/mnt/pvc"
+MOUNT_POINT="/mnt/k8s-fast"
 IMMICH_PVC_NAME="immich-library-pvc-v2"
 LOCAL_MIRROR="/media/hdd/backups/immich-photos"
 
