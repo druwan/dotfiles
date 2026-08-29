@@ -17,9 +17,10 @@ log "=== starting mirror ==="
 
 NAS_HOST="192.168.1.83"
 MOUNT_POINT="/mnt/pvc"
+IMMICH_PVC_NAME="immich-library-pvc-v2"
 LOCAL_MIRROR="/media/hdd/backups/immich-photos"
 
-log "config: NAS_HOST=$NAS_HOST MOUNT_POINT=$MOUNT_POINT LOCAL_MIRROR=$LOCAL_MIRROR"
+log "config: NAS_HOST=$NAS_HOST MOUNT_POINT=$MOUNT_POINT LOCAL_MIRROR=$LOCAL_MIRROR" IMMICH_PVC_NAME="$IMMICH"
 
 mkdir -p "$LOCAL_MIRROR"
 log "local mirror dir free space: $(df -h "$LOCAL_MIRROR" | awk 'NR==2 {print $4}')"
@@ -44,7 +45,7 @@ fi
 # cluster not reachable right now.
 log "resolving PV name via kubectl..."
 KUBECTL_ERR=$(mktemp)
-if PVC_ID=$(kubectl get pvc immich-library -n immich -o jsonpath='{.spec.volumeName}' 2>"$KUBECTL_ERR") && [[ -n "$PVC_ID" ]]; then
+if PVC_ID=$(kubectl get pvc "$IMMICH_PVC_NAME" -n immich -o jsonpath='{.spec.volumeName}' 2>"$KUBECTL_ERR") && [[ -n "$PVC_ID" ]]; then
   echo "$PVC_ID" >"$CACHE"
   log "Resolved PV live: $PVC_ID"
 elif [[ -f "$CACHE" ]]; then
