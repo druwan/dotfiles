@@ -46,24 +46,28 @@ esac
 # COMPLETION
 # ============================================================
 mkdir -p "$ZSH_CACHE_DIR/completions"
-fpath=("$ZSH_CACHE_DIR/completions" $fpath)
-autoload -Uz compinit && compinit -u
+typeset -U fpath
 
 load_completion() {
   local name=$1 cmd=$2
-  [[ -f "$ZSH_CACHE_DIR/completions/_$name" ]] && return
+  local file="$ZSH_CACHE_DIR/completions/_$name"
+
+  [[ -f "$file" ]] && return
     # Only run if tool exist in PATH
     command -v "$name" >/dev/null || return
-    eval "$cmd" > "$ZSH_CACHE_DIR/completions/_$name"
+    eval "$cmd" > "$file"
 }
 
-for tool in kubectl helm uv chezmoi docker devpod flux arduino-cli; do
+for tool in kubectl helm uv chezmoi docker devpod flux arduino-cli kaneo; do
   case $tool in
+    kaneo) load_completion "kaneo" "kaneo --completions zsh" ;;
     uv) load_completion "uv" "uv generate-shell-completion zsh" ;;
     *) load_completion "$tool" "$tool completion zsh" ;;
   esac
 done
 
+fpath=("$ZSH_CACHE_DIR/completions" ${fpath:#"$ZSH_CACHE_DIR/completions"})
+autoload -Uz compinit && compinit -u
 # ============================================================
 # HISTORY
 # ============================================================
