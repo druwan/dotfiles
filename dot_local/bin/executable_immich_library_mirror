@@ -1,88 +1,123 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-LOG="$HOME/.local/state/immich-library-mirror.log"
-CACHE="$HOME/.local/state/immich-pv-path.cache"
-mkdir -p "$(dirname "$LOG")"
+# --- Config ---
+readonly NAS_HOST="192.168.1.83"
+readonly MOUNT_POINT="/mnt/k8s-fast"          # where malli mounts the NAS share
+readonly NAS_EXPORT_ROOT="/mnt/nvme/k8s-fast" # NAS-side path of that same share
+readonly IMMICH_NAMESPACE="immich"
+readonly IMMICH_PVC_NAME="immich-library-pvc-v2"
+readonly LOCAL_MIRROR="/media/hdd/backups/immich-photos"
+readonly PING_ATTEMPTS=30
+readonly MIN_SOURCE_ENTRIES=5 # refuse to rsync --delete from a near-empty source
+
+readonly STATE_DIR="$HOME/.local/state"
+readonly LOG="$STATE_DIR/immich-library-mirror.log"
+readonly CACHE="$STATE_DIR/immich-pv-path.cache"
+START_TS=$(date +%s)
+readonly START_TS
+
+# --- Logging ---
+mkdir -p "$STATE_DIR"
 exec >>"$LOG" 2>&1
 
+# Logs to stderr so functions can return values on stdout
 log() {
-  printf '[%s] %s\n' "$(date -Iseconds)" "$1"
+  printf '[%s] %s\n' "$(date -Iseconds)" "$1" >&2
 }
 
-START_TS=$(date +%s)
 on_exit() {
   local rc=$?
-  log "=== finished,  exit=$rc, duration=$(($(date +%s) - START_TS))s ==="
+  log "=== finished, exit=$rc, duration=$(($(date +%s) - START_TS))s ==="
+  printf '\n' >&2
 }
 trap on_exit EXIT
 
-log "=== starting mirror ==="
+# --- Helpers ---
+free_space() {
+  df -h "$1" | awk 'NR==2 {print $4}'
+}
 
-NAS_HOST="192.168.1.83"
-MOUNT_POINT="/mnt/k8s-fast"          # where malli mounts the NAS share
-NAS_EXPORT_ROOT="/mnt/nvme/k8s-fast" # NAS-side path of that same share
-IMMICH_PVC_NAME="immich-library-pvc-v2"
-LOCAL_MIRROR="/media/hdd/backups/immich-photos"
+wait_for_nas() {
+  log "pinging $NAS_HOST (up to $PING_ATTEMPTS attempts, 2s apart)..."
+  local i
+  for ((i = 1; i <= PING_ATTEMPTS; i++)); do
+    if ping -c1 -W1 "$NAS_HOST" &>/dev/null; then
+      log "NAS reachable after $i attempt(s)"
+      return 0
+    fi
+    sleep 2
+  done
+  log "NAS unreachable after $PING_ATTEMPTS attempts, aborting"
+  return 1
+}
 
-log "config: NAS_HOST=$NAS_HOST MOUNT_POINT=$MOUNT_POINT NAS_EXPORT_ROOT=$NAS_EXPORT_ROOT LOCAL_MIRROR=$LOCAL_MIRROR IMMICH_PVC_NAME=$IMMICH_PVC_NAME"
+# Prints the PV's NFS path. Uses kubectl when possible, otherwise the cached
+# path. (PV name no longer matches the directory name on the NAS)
+resolve_pv_path() {
+  local err pv_name pv_path
+  err=$(mktemp)
 
-mkdir -p "$LOCAL_MIRROR"
-log "local mirror dir free space: $(df -h "$LOCAL_MIRROR" | awk 'NR==2 {print $4}')"
-
-log "pinging $NAS_HOST (up to 30 attempts, 2s apart)..."
-REACHABLE=0
-for i in $(seq 1 30); do
-  if ping -c1 -W1 "$NAS_HOST" &>/dev/null; then
-    log "NAS reachable after $i attempt(s)"
-    REACHABLE=1
-    break
+  log "resolving PV via kubectl..."
+  if pv_name=$(kubectl get pvc "$IMMICH_PVC_NAME" -n "$IMMICH_NAMESPACE" \
+    -o jsonpath='{.spec.volumeName}' 2>"$err") && [[ -n "$pv_name" ]] &&
+    pv_path=$(kubectl get pv "$pv_name" \
+      -o jsonpath='{.spec.nfs.path}' 2>>"$err") && [[ -n "$pv_path" ]]; then
+    echo "pv_path" >"$CACHE"
+    log "resolved live: PV=$pv_name path=$pv_path"
+  elif [[ -f "$CACHE" ]]; then
+    pv_path=$(<"$CACHE")
+    log "kubectl failed (stderr: $(tr '\n' ' ' <"$err")), using cached path: $pv_path"
+  else
+    log "kubectl failed (stderr: $(tr '\n' ' ' <"$err")) and no cache available, aborting."
+    rm -f "$err"
+    return 1
   fi
-  sleep 2
-done
 
-if [[ "$REACHABLE" -ne 1 ]]; then
-  log "NAS unreachable after 30 attempts, aborting."
-  exit 1
-fi
+  rm -f "$err"
+  echo "$pv_path"
+}
 
-# Resolve the PV's actual NFS path (the PV name no longer matches the directory
-# name), falling back to the cached path if the cluster isn't reachable.
-log "resolving PV via kubectl..."
-KUBECTL_ERR=$(mktemp)
-if PV_NAME=$(kubectl get pvc "$IMMICH_PVC_NAME" -n immich -o jsonpath='{.spec.volumeName}' 2>"$KUBECTL_ERR") && [[ -n "$PV_NAME" ]] &&
-  PV_PATH=$(kubectl get pv "$PV_NAME" -o jsonpath='{.spec.nfs.path}' 2>>"$KUBECTL_ERR") && [[ -n "$PV_PATH" ]]; then
-  echo "$PV_PATH" >"$CACHE"
-  log "Resolved live: PV=$PV_NAME path=$PV_PATH"
-elif [[ -f "$CACHE" ]]; then
-  PV_PATH=$(cat "$CACHE")
-  log "kubectl failed or returned empty (stderr: $(tr '\n' ' ' <"$KUBECTL_ERR")), falling back to cached path: $PV_PATH"
-else
-  log "kubectl failed (stderr: $(tr '\n' ' ' <"$KUBECTL_ERR")) and no cache available, aborting."
-  rm -f "$KUBECTL_ERR"
-  exit 1
-fi
-rm -f "$KUBECTL_ERR"
+check_source() {
+  local src=$1 entries
 
-SRC="$MOUNT_POINT/${PV_PATH#"$NAS_EXPORT_ROOT"/}/library"
-log "checking source path: $SRC"
-if ! stat "$SRC" &>/dev/null; then
-  log "source path missing (NAS share did not automount, or path/PV wrong), aborting."
-  log "contents of $MOUNT_POINT: $(find"$MOUNT_POINT" -mindepth 1 -maxdepth 1 -print '%f\n' 2>&1 | head -n 20 | tr '\n' ' ')"
-  exit 1
-fi
+  log "checking source path: $src"
+  if [[ ! -d "$src" ]]; then
+    log "source path missing (NAS share did not automount, or path/PV wrong), aborting."
+    log "contents of $MOUNT_POINT: $(find"$MOUNT_POINT" -mindepth 1 -maxdepth 1 -print '%f\n' 2>&1 | head -n 20 | tr '\n' ' ')"
+    return 1
+  fi
 
-ENTRIES=$(find "$SRC" -maxdepth 1 | wc -l)
-log "source path OK, contains $ENTRIES top-level entries"
+  entries=$(find "$src" -maxdepth 1 | wc -l)
+  log "source path OK, contains $entries top-level entries"
 
-# Safety net: rsync --delete from an empty/wrong dir would wipe the mirror.
-if [[ "$ENTRIES" -lt 5 ]]; then
-  log "source has suspiciously few entries ($ENTRIES), aborting to protect the mirror."
-  exit 1
-fi
+  if ((entries < MIN_SOURCE_ENTRIES)); then
+    log "source has suspiciously few entries ($entries), aborting to protect the mirror."
+    return 1
+  fi
+}
 
-log "starting rsync..."
-rsync -a --delete --stats "$SRC/" "$LOCAL_MIRROR/"
-log "rsync completed"
+# --- Main ---
+main() {
+  log "=== starting mirror ==="
+  log "config: NAS_HOST=$NAS_HOST MOUNT_POINT=$MOUNT_POINT NAS_EXPORT_ROOT=$NAS_EXPORT_ROOT LOCAL_MIRROR=$LOCAL_MIRROR IMMICH_PVC_NAME=$IMMICH_PVC_NAME"
 
-log "local mirror now: $(du -sh "$LOCAL_MIRROR" 2>/dev/null | cut -f1), free space remaining: $(df -h "$LOCAL_MIRROR" | awk 'NR==2 {print $4}')"
+  mkdir -p "$LOCAL_MIRROR"
+  log "local mirror dir free space: $(free_space "$LOCAL_MIRROR")"
+
+  wait_for_nas
+
+  local pv_path src
+  pv_path=$(resolve_pv_path)
+  src="$MOUNT_POINT/${pv_path#"$NAS_EXPORT_ROOT"/}/library"
+  check_source "$src"
+
+  log "starting rsync..."
+
+  rsync -a --delete --stats "$src/" "$LOCAL_MIRROR/"
+  log "rsync completed"
+
+  log "local mirror now: $(du -sh "$LOCAL_MIRROR" 2>/dev/null | cut -f1), free space remaining: $(free_space "$LOCAL_MIRROR")"
+}
+
+main "$@"
