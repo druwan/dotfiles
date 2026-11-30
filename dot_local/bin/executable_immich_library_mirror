@@ -2,7 +2,7 @@
 set -euo pipefail
 
 LOG="$HOME/.local/state/immich-library-mirror.log"
-CACHE="$HOME/.local/state/immich-pvc-name.cache"
+CACHE="$HOME/.local/state/immich-pv-path.cache"
 mkdir -p "$(dirname "$LOG")"
 exec >>"$LOG" 2>&1
 
@@ -11,16 +11,21 @@ log() {
 }
 
 START_TS=$(date +%s)
-trap 'RC=$?; DUR=$(( $(date +%s) - START_TS )); log "=== finished, exit=$RC, duration=${DUR}s ==="' EXIT
+on_exit() {
+  local rc=$?
+  log "=== finished,  exit=$rc, duration=$(($(date +%s) - START_TS))s ==="
+}
+trap on_exit EXIT
 
 log "=== starting mirror ==="
 
 NAS_HOST="192.168.1.83"
-MOUNT_POINT="/mnt/k8s-fast"
+MOUNT_POINT="/mnt/k8s-fast"          # where malli mounts the NAS share
+NAS_EXPORT_ROOT="/mnt/nvme/k8s-fast" # NAS-side path of that same share
 IMMICH_PVC_NAME="immich-library-pvc-v2"
 LOCAL_MIRROR="/media/hdd/backups/immich-photos"
 
-log "config: NAS_HOST=$NAS_HOST MOUNT_POINT=$MOUNT_POINT LOCAL_MIRROR=$LOCAL_MIRROR" IMMICH_PVC_NAME="$IMMICH_PVC_NAME"
+log "config: NAS_HOST=$NAS_HOST MOUNT_POINT=$MOUNT_POINT NAS_EXPORT_ROOT=$NAS_EXPORT_ROOT LOCAL_MIRROR=$LOCAL_MIRROR IMMICH_PVC_NAME=$IMMICH_PVC_NAME"
 
 mkdir -p "$LOCAL_MIRROR"
 log "local mirror dir free space: $(df -h "$LOCAL_MIRROR" | awk 'NR==2 {print $4}')"
@@ -41,16 +46,17 @@ if [[ "$REACHABLE" -ne 1 ]]; then
   exit 1
 fi
 
-# Resolve the current PV name dynamically, falling back to cache if
-# cluster not reachable right now.
-log "resolving PV name via kubectl..."
+# Resolve the PV's actual NFS path (the PV name no longer matches the directory
+# name), falling back to the cached path if the cluster isn't reachable.
+log "resolving PV via kubectl..."
 KUBECTL_ERR=$(mktemp)
-if PVC_ID=$(kubectl get pvc "$IMMICH_PVC_NAME" -n immich -o jsonpath='{.spec.volumeName}' 2>"$KUBECTL_ERR") && [[ -n "$PVC_ID" ]]; then
-  echo "$PVC_ID" >"$CACHE"
-  log "Resolved PV live: $PVC_ID"
+if PV_NAME=$(kubectl get pvc "$IMMICH_PVC_NAME" -n immich -o jsonpath='{.spec.volumeName}' 2>"$KUBECTL_ERR") && [[ -n "$PV_NAME" ]] &&
+  PV_PATH=$(kubectl get pv "$PV_NAME" -o jsonpath='{.spec.nfs.path}' 2>>"$KUBECTL_ERR") && [[ -n "$PV_PATH" ]]; then
+  echo "$PV_PATH" >"$CACHE"
+  log "Resolved live: PV=$PV_NAME path=$PV_PATH"
 elif [[ -f "$CACHE" ]]; then
-  PVC_ID=$(cat "$CACHE")
-  log "kubectl failed or returned empty (stderr: $(tr '\n' ' ' <"$KUBECTL_ERR")), falling back to cached PV: $PVC_ID"
+  PV_PATH=$(cat "$CACHE")
+  log "kubectl failed or returned empty (stderr: $(tr '\n' ' ' <"$KUBECTL_ERR")), falling back to cached path: $PV_PATH"
 else
   log "kubectl failed (stderr: $(tr '\n' ' ' <"$KUBECTL_ERR")) and no cache available, aborting."
   rm -f "$KUBECTL_ERR"
@@ -58,14 +64,22 @@ else
 fi
 rm -f "$KUBECTL_ERR"
 
-SRC="$MOUNT_POINT/$PVC_ID/library"
+SRC="$MOUNT_POINT/${PV_PATH#"$NAS_EXPORT_ROOT"/}/library"
 log "checking source path: $SRC"
 if ! stat "$SRC" &>/dev/null; then
-  log "source path missing (NAS share did not automount, or path/PV name wrong), aborting."
-  log "contents of $MOUNT_POINT: $(ls -la "$MOUNT_POINT" 2>&1 | tr '\n' ' ')"
+  log "source path missing (NAS share did not automount, or path/PV wrong), aborting."
+  log "contents of $MOUNT_POINT: $(find"$MOUNT_POINT" -mindepth 1 -maxdepth 1 -print '%f\n' 2>&1 | head -n 20 | tr '\n' ' ')"
   exit 1
 fi
-log "source path OK, contains $(find "$SRC" -maxdepth 1 | wc -l) top-level entries"
+
+ENTRIES=$(find "$SRC" -maxdepth 1 | wc -l)
+log "source path OK, contains $ENTRIES top-level entries"
+
+# Safety net: rsync --delete from an empty/wrong dir would wipe the mirror.
+if [[ "$ENTRIES" -lt 5 ]]; then
+  log "source has suspiciously few entries ($ENTRIES), aborting to protect the mirror."
+  exit 1
+fi
 
 log "starting rsync..."
 rsync -a --delete --stats "$SRC/" "$LOCAL_MIRROR/"
