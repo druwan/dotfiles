@@ -5,12 +5,6 @@ setup
 .config/nvim/lazyvim.json
 .config/nvim/lazy-lock.json
 
-{{- $hasSway := and (eq .chezmoi.os "linux") (eq (get .chezmoi.osRelease "variantID") "sway-atomic") -}}
-{{- if not $hasSway }}
-.config/sway
-.config/waybar
-{{- end }}
-
 {{- if ne .chezmoi.os "linux" }}
 etc/systemd
 {{- end }}
