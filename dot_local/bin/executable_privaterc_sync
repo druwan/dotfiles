@@ -1,0 +1,68 @@
+#!/bin/bash
+# Master env file -> ~/.privaterc -> every host listed in /etc/hosts
+set -euo pipefail
+
+readonly MASTER="$HOME/Documents/HomeServer/.privaterc"
+readonly LOCAL_COPY="$HOME/.privaterc"
+readonly REMOTE_USER="druwan"
+readonly INCLUDED_HOSTS="lemon malli satsumas" # space-separated
+readonly SSH_CMD="ssh -o BatchMode=yes -o ConnectTimeout=5"
+
+log() { printf '[%s] %s\n' "$(date +'%Y-%m-%dT%H:%M:%S%z')" "$1"; }
+
+get_hosts() {
+  awk '
+    /^[[:space:]]*#/ || NF < 2 { next }
+    $1 ~ /^(127\.|::1$|255\.|fe80:)/ { next }
+    $2 !~ /^#/ { print $2 }
+  ' /etc/hosts | sort -u
+}
+
+is_reachable() {
+  nc -z -G 3 -w 3 "$1" 22 &>/dev/null
+}
+
+is_included() {
+  local h
+  for h in $INCLUDED_HOSTS; do
+    [[ "$1" == "$h" ]] && return 0
+  done
+  return 1
+}
+
+main() {
+  if [[ ! -r "$MASTER" ]]; then
+    log "ERROR: cannot read $MASTER (Full stack access for /bin/bash?), aborting"
+    return 1
+  fi
+
+  if ! cmp -s "$MASTER" "$LOCAL_COPY"; then
+    install -m 600 "$MASTER" "$LOCAL_COPY"
+    log "local copy updated: $LOCAL_COPY"
+  fi
+
+  local known host out failed=0
+  known=" $(get_hosts | tr '\n' ' ') "
+
+  for host in $INCLUDED_HOSTS; do
+    if [[ "$known" != *" $host "* ]]; then
+      log "WARNING: $host is in INCLUDED_HOSTS but not in /etc/hosts, skipping"
+      continue
+    fi
+
+    if ! is_reachable "$host"; then
+      log "OFFLINE -> $host (port 22 unreachable, will retry next run)"
+      continue
+    fi
+
+    if out=$(rsync -tp -e "$SSH_CMD" "$LOCAL_COPY" "$REMOTE_USER@$host:.privaterc" 2>&1); then
+      log "SUCCESS -> $host"
+    else
+      log "FAILED: $host: $(echo "$out" | tr '\n' ' ')"
+      failed=$((failed + 1))
+    fi
+  done
+  return $((failed > 0))
+}
+
+main "$@"
