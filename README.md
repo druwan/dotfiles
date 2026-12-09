@@ -28,7 +28,8 @@ Personal dotfiles managed with [chezmoi](https://www.chezmoi.io). They cover my 
 | `.chezmoiscripts` | One-time setup scripts, e.g. the homelab-cleanup tier (Linux) |
 | `dot_zshrc`, `dot_zprofile` | Shell config. `~/.privaterc` is sourced in `.zshrc` only |
 
-TODO: Niri & Noctalia configs (keybinds etc.) are not in the repo yet
+> [!NOTE]
+> Niri & Noctalia configs (keybinds etc.) are not in the repo yet
 
 ## Platform-specific files
 
