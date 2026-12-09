@@ -2,6 +2,7 @@
 Description=Homelab cleanup - prune images, volumes and journal
 
 [Service]
+Environment=HOME=/root
 Type=oneshot
 ExecStart={{ .chezmoi.homeDir }}/.local/bin/homelab_cleanup
 Nice=10

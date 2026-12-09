@@ -57,13 +57,18 @@ prune_k3s() {
     log_info "k3s not installed, skipping"
     return 0
   fi
-
   log_section "Pruning k3s container images"
-  local out
-  if out=$(k3s crictl --timeout 120s rmi --prune 2>&1); then
+  local out failed_images
+  if out=$(k3s crictl --timeout 900s rmi --prune 2>&1); then
     K3S_COUNT=$(grep -c "^Deleted:" <<<"$out" || true)
-    echo "$out"
-    log_ok "k3s: removed ${K3S_COUNT} image(s)"
+    failed_images=$(grep -c "RemoveImage from image service failed" <<<"$out" || true)
+    grep -v "RemoveImage from image service failed" <<<"$out" || true
+    if ((failed_images > 0)); then
+      log_error "k3s: removed ${K3S_COUNT} image(s), ${failed_images} failed (timeout?)"
+      FAILED=$((FAILED + 1))
+    else
+      log_ok "k3s: removed ${K3S_COUNT} image(s)"
+    fi
   else
     echo "$out"
     log_error "k3s prune failed"
