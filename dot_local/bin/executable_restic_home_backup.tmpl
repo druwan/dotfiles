@@ -1,7 +1,7 @@
 {{ if eq .chezmoi.os "darwin" -}}
 #!/usr/bin/env bash
 
-source "$HOME/Documents/HomeServer/.privaterc.sh"
+source "$HOME/.privaterc"
 
 export PATH="/opt/homebrew/bin:$PATH"
 export RESTIC_REPOSITORY="sftp:truenas_admin@192.168.1.83:/mnt/main/backups/mba"
