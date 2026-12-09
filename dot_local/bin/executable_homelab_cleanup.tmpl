@@ -3,67 +3,127 @@
 set -euo pipefail
 
 # ============================================================
+# Config
+# ============================================================
+readonly LOG="/var/log/homelab-cleanup.log"
+readonly MAX_LOG_BYTES=$((1024 * 1024))
+readonly JOURNAL_KEEP="7d"
+
+START_TS=$(date +%s)
+readonly START_TS
+
+K3S_COUNT=0
+DOCKER_SPACE="0B"
+JOURNAL_FREED="0B"
+FAILED=0
+
+# ============================================================
 # Colors
 # ============================================================
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;36m'
-BOLD='\033[1m'
-RESET='\033[0m'
+readonly RED=$'\033[0;31m'
+readonly GREEN=$'\033[0;32m'
+readonly YELLOW=$'\033[1;33m'
+readonly CYAN=$'\033[0;36m'
+readonly BOLD=$'\033[1m'
+readonly RESET=$'\033[0m'
 
 # ============================================================
 # Logging
 # ============================================================
-log_info()    { echo -e "${CYAN}[$(date '+%Y-%m-%d %H:%M:%S')] [INFO]${RESET}  $*"; }
-log_section() { echo -e "\n${BOLD}${YELLOW}[$(date '+%Y-%m-%d %H:%M:%S')] [----]${RESET}  $*"; }
-log_ok()      { echo -e "${GREEN}[$(date '+%Y-%m-%d %H:%M:%S')] [ OK ]${RESET}  $*"; }
-log_error()   { echo -e "${RED}[$(date '+%Y-%m-%d %H:%M:%S')] [ERR ]${RESET}  $*" >&2; }
+if [[ -f "$LOG" ]] && (($(stat -c %s "$LOG") > MAX_LOG_BYTES)); then
+  mv -f "$LOG" "$LOG.1"
+fi
+exec >>"$LOG" 2>&1
+
+ts() { date '+%Y-%m-%d %H:%M:%S'; }
+log_info()    { echo "${CYAN}[$(ts)] [INFO]${RESET}  $*"; }
+log_section() { echo; echo "${BOLD}${YELLOW}[$(ts)] [----]${RESET}  $*"; }
+log_ok()      { echo "${GREEN}[$(ts)] [ OK ]${RESET}  $*"; }
+log_error()   { echo "${RED}[$(ts)] [ERR ]${RESET}  $*"; }
+
+on_exit() {
+  local rc=$?
+  echo "${BOLD}[$(ts)] === finished, exit=$rc, duration=$(($(date +%s) - START_TS))s ===${RESET}"
+  echo
+}
+trap on_exit EXIT
 
 # ============================================================
 # Cleanup functions
 # ============================================================
 
 prune_k3s() {
+  if ! command -v k3s >/dev/null; then
+    log_info "k3s not installed, skipping"
+    return 0
+  fi
+
   log_section "Pruning k3s container images"
-  K3S_OUTPUT=$(k3s crictl --timeout 120s rmi --prune 2>&1)
-  K3S_COUNT=$(echo "$K3S_OUTPUT" | grep -c "^Deleted:" || true)
-  echo "$K3S_OUTPUT"
-  log_ok "k3s: removed ${K3S_COUNT} image(s)"
+  local out
+  if out=$(k3s crictl --timeout 120s rmi --prune 2>&1); then
+    K3S_COUNT=$(grep -c "^Deleted:" <<<"$out" || true)
+    echo "$out"
+    log_ok "k3s: removed ${K3S_COUNT} image(s)"
+  else
+    echo "$out"
+    log_error "k3s prune failed"
+    FAILED=$((FAILED + 1))
+  fi
 }
 
 prune_docker() {
+  if ! command -v docker >/dev/null; then
+    log_info "docker not installed, skipping"
+    return 0
+  fi
+
   log_section "Pruning Docker system"
-  DOCKER_OUTPUT=$(docker system prune -a --volumes --force 2>&1)
-  DOCKER_SPACE=$(echo "$DOCKER_OUTPUT" | grep "Total reclaimed space" | awk '{print $NF}' || echo "0B")
-  echo "$DOCKER_OUTPUT"
-  log_ok "Docker: reclaimed ${DOCKER_SPACE}"
+  local out
+  if out=$(docker system prune -a --volumes --force 2>&1); then
+    DOCKER_SPACE=$(grep "Total reclaimed space" <<<"$out" | awk '{print $NF}' || true)
+    DOCKER_SPACE=${DOCKER_SPACE:-0B}
+    echo "$out"
+    log_ok "Docker: reclaimed ${DOCKER_SPACE}"
+  else
+    echo "$out"
+    log_error "Docker prune failed"
+    FAILED=$((FAILED + 1))
+  fi
 }
 
 vacuum_journal() {
-  log_section "Vacuuming journal (>7d)"
-  JOURNAL_OUTPUT=$(journalctl --vacuum-time=7d 2>&1)
-  JOURNAL_FREED=$(echo "$JOURNAL_OUTPUT" | grep -oP 'freed \K[^,]+' | tail -1 || echo "0B")
-  echo "$JOURNAL_OUTPUT"
-  log_ok "Journal: freed ${JOURNAL_FREED}"
+  log_section "Vacuuming journal (>${JOURNAL_KEEP})"
+  local out
+  if out=$(journalctl --vacuum-time="$JOURNAL_KEEP" 2>&1); then
+    JOURNAL_FREED=$(grep -oP 'freed \K\S+' <<<"$out" | tail -1 || true)
+    JOURNAL_FREED=${JOURNAL_FREED:-0B}
+    echo "$out"
+    log_ok "Journal: freed ${JOURNAL_FREED}"
+  else
+    echo "$out"
+    log_error "Journal vacuum failed"
+    FAILED=$((FAILED + 1))
+  fi
 }
 
 # ============================================================
 # Main
 # ============================================================
+main() {
+  echo
+  log_info "=== starting homelab cleanup ==="
 
-START=$(date +%s)
-log_info "Starting homelab cleanup"
+  prune_k3s
+  prune_docker
+  vacuum_journal
 
-prune_k3s
-prune_docker
-vacuum_journal
+  log_section "Summary"
+  echo "${BOLD}${GREEN}k3s images removed : ${K3S_COUNT}${RESET}"
+  echo "${BOLD}${GREEN}Docker space freed : ${DOCKER_SPACE}${RESET}"
+  echo "${BOLD}${GREEN}Journal freed      : ${JOURNAL_FREED}${RESET}"
 
-END=$(date +%s)
-ELAPSED=$((END - START))
+  return $((FAILED > 0))
+}
 
-echo -e "\n${BOLD}${GREEN}[$(date '+%Y-%m-%d %H:%M:%S')] [DONE]${RESET}  Cleanup complete in ${ELAPSED}s"
-echo -e "${BOLD}${GREEN}                              k3s images removed : ${K3S_COUNT}${RESET}"
-echo -e "${BOLD}${GREEN}                              Docker space freed  : ${DOCKER_SPACE}${RESET}"
-echo -e "${BOLD}${GREEN}                              Journal freed       : ${JOURNAL_FREED}${RESET}"
+main "$@"
 {{ end -}}
