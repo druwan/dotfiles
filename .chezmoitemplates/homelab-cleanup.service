@@ -1,0 +1,10 @@
+[Unit]
+Description=Homelab cleanup - prune images, volumes and journal
+
+[Service]
+Type=onshot
+ExecStart={{ .chezmoi.homeDir }}/.local/bin/homelab_cleanup
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min
+

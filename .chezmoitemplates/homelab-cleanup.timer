@@ -1,0 +1,10 @@
+[Unit]
+Description=Run homelab cleanup twice a month
+
+[Timer]
+OnCalendar=Thu *-*~1..7 03:00
+OnCalendar=Thu *-*-15..21 03:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

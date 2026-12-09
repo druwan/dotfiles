@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+{{ if eq .chezmoi.os "linux" -}}
+# re-runs whenever one of these hashes changes:
+# service: {{ includeTemplate "homelab-cleanup.service" . | sha256sum }}
+# timer:   {{ includeTemplate "homelab-cleanup.timer" . | sha256sum }}
+set -euo pipefail
+
+echo "Setting up homelab-cleanup systemd timer..."
+
+sudo tee /etc/systemd/system/homelab-cleanup.service >/dev/null << 'EOF'
+{{ includeTemplate "homelab-cleanup.service" . }}
+EOF
+
+sudo tee /etc/systemd/system/homelab-cleanup.timer >/dev/null << 'EOF'
+{{ includeTemplate "homelab-cleanup.timer" . }}
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now homelab-cleanup.timer
+
+systemctl list-timers homelab-cleanup.timer --no-pager
+{{ end -}}
