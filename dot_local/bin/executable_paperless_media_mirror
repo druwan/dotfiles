@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# --- Config ---
+readonly NAS_HOST="192.168.1.83"
+readonly MOUNT_POINT="/mnt/k8s-fast"          # where malli mounts the NAS share
+readonly NAS_EXPORT_ROOT="/mnt/nvme/k8s-fast" # NAS-side path of that same share
+readonly PAPERLESS_NAMESPACE="paperless-ngx"
+readonly PAPERLESS_PVC_NAME="paperless-ngx-media-pvc-v3"
+readonly SOURCE_SUBDIR=""
+readonly LOCAL_MIRROR="/media/hdd/backups/paperless-media"
+readonly PING_ATTEMPTS=30
+readonly MIN_SOURCE_ENTRIES=5 # refuse to rsync --delete from a near-empty source
+
+readonly STATE_DIR="$HOME/.local/state"
+readonly LOG="$STATE_DIR/paperless-media-mirror.log"
+readonly CACHE="$STATE_DIR/paperless-pv-path.cache"
+
+START_TS=$(date +%s)
+readonly START_TS
+
+# --- Logging ---
+mkdir -p "$STATE_DIR"
+exec >>"$LOG" 2>&1
+
+# Logs to stderr so functions can return values on stdout
+log() {
+  printf '[%s] %s\n' "$(date -Iseconds)" "$1" >&2
+}
+
+on_exit() {
+  local rc=$?
+  log "=== finished, exit=$rc, duration=$(($(date +%s) - START_TS))s ==="
+  printf '\n' >&2
+}
+trap on_exit EXIT
+
+# --- Helpers ---
+free_space() {
+  df -h "$1" | awk 'NR==2 {print $4}'
+}
+
+wait_for_nas() {
+  log "pinging $NAS_HOST (up to $PING_ATTEMPTS attempts, 2s apart)..."
+  local i
+  for ((i = 1; i <= PING_ATTEMPTS; i++)); do
+    if ping -c1 -W1 "$NAS_HOST" &>/dev/null; then
+      log "NAS reachable after $i attempt(s)"
+      return 0
+    fi
+    sleep 2
+  done
+  log "NAS unreachable after $PING_ATTEMPTS attempts, aborting"
+  return 1
+}
+
+# Prints the PV's NFS path. Uses kubectl when possible, otherwise the cached
+# path. (PV name no longer matches the directory name on the NAS)
+resolve_pv_path() {
+  local err pv_name pv_path
+  err=$(mktemp)
+
+  log "resolving PV via kubectl..."
+  if pv_name=$(kubectl get pvc "$PAPERLESS_PVC_NAME" -n "$PAPERLESS_NAMESPACE" \
+    -o jsonpath='{.spec.volumeName}' 2>"$err") && [[ -n "$pv_name" ]] &&
+    pv_path=$(kubectl get pv "$pv_name" \
+      -o jsonpath='{.spec.nfs.path}' 2>>"$err") && [[ -n "$pv_path" ]]; then
+    echo "$pv_path" >"$CACHE"
+    log "resolved live: PV=$pv_name path=$pv_path"
+  elif [[ -f "$CACHE" ]]; then
+    pv_path=$(<"$CACHE")
+    log "kubectl failed (stderr: $(tr '\n' ' ' <"$err")), using cached path: $pv_path"
+  else
+    log "kubectl failed (stderr: $(tr '\n' ' ' <"$err")) and no cache available, aborting."
+    rm -f "$err"
+    return 1
+  fi
+
+  rm -f "$err"
+  echo "$pv_path"
+}
+
+check_source() {
+  local src=$1 entries
+
+  log "checking source path: $src"
+  if [[ ! -d "$src" ]]; then
+    log "source path missing (NAS share did not automount, or path/PV wrong), aborting."
+    log "contents of $MOUNT_POINT: $(find "$MOUNT_POINT" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>&1 | head -n 20 | tr '\n' ' ')"
+    return 1
+  fi
+
+  entries=$(find "$src" -maxdepth 1 | wc -l)
+  log "source path OK, contains $entries top-level entries"
+
+  if ((entries < MIN_SOURCE_ENTRIES)); then
+    log "source has suspiciously few entries ($entries), aborting to protect the mirror."
+    return 1
+  fi
+}
+
+# --- Main ---
+main() {
+  printf '\n' >&2
+  log "=== starting mirror ==="
+  log "config: NAS_HOST=$NAS_HOST MOUNT_POINT=$MOUNT_POINT NAS_EXPORT_ROOT=$NAS_EXPORT_ROOT LOCAL_MIRROR=$LOCAL_MIRROR PAPERLESS_PVC_NAME=$PAPERLESS_PVC_NAME"
+
+  mkdir -p "$LOCAL_MIRROR"
+  log "local mirror dir free space: $(free_space "$LOCAL_MIRROR")"
+
+  wait_for_nas
+
+  local pv_path src
+  pv_path=$(resolve_pv_path)
+  src="$MOUNT_POINT/${pv_path#"$NAS_EXPORT_ROOT"/}${SOURCE_SUBDIR:+/$SOURCE_SUBDIR}"
+  check_source "$src"
+
+  log "starting rsync..."
+  rsync -a --delete --stats "$src/" "$LOCAL_MIRROR/"
+  log "rsync completed"
+
+  log "local mirror now: $(du -sh "$LOCAL_MIRROR" 2>/dev/null | cut -f1), free space remaining: $(free_space "$LOCAL_MIRROR")"
+}
+
+main "$@"

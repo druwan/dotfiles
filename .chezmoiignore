@@ -17,5 +17,7 @@ Library
 
 {{- if ne .chezmoi.hostname "malli" }}
 .local/bin/immich_library_mirror
+.local/bin/paperless_media_mirror
 .config/systemd/user/immich-library-mirror.service
+.config/systemd/user/paperless_media_mirror.service
 {{- end }}
