@@ -63,7 +63,7 @@ resolve_pv_path() {
     -o jsonpath='{.spec.volumeName}' 2>"$err") && [[ -n "$pv_name" ]] &&
     pv_path=$(kubectl get pv "$pv_name" \
       -o jsonpath='{.spec.nfs.path}' 2>>"$err") && [[ -n "$pv_path" ]]; then
-    echo "pv_path" >"$CACHE"
+    echo "$pv_path" >"$CACHE"
     log "resolved live: PV=$pv_name path=$pv_path"
   elif [[ -f "$CACHE" ]]; then
     pv_path=$(<"$CACHE")
@@ -84,7 +84,7 @@ check_source() {
   log "checking source path: $src"
   if [[ ! -d "$src" ]]; then
     log "source path missing (NAS share did not automount, or path/PV wrong), aborting."
-    log "contents of $MOUNT_POINT: $(find"$MOUNT_POINT" -mindepth 1 -maxdepth 1 -print '%f\n' 2>&1 | head -n 20 | tr '\n' ' ')"
+    log "contents of $MOUNT_POINT: $(find "$MOUNT_POINT" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>&1 | head -n 20 | tr '\n' ' ')"
     return 1
   fi
 
