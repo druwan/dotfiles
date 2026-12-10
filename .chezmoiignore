@@ -19,5 +19,5 @@ Library
 .local/bin/immich_library_mirror
 .local/bin/paperless_media_mirror
 .config/systemd/user/immich-library-mirror.service
-.config/systemd/user/paperless_media_mirror.service
+.config/systemd/user/paperless-media-mirror.service
 {{- end }}
