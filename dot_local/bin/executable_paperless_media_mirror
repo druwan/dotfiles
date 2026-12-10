@@ -7,10 +7,11 @@ readonly MOUNT_POINT="/mnt/k8s-fast"          # where malli mounts the NAS share
 readonly NAS_EXPORT_ROOT="/mnt/nvme/k8s-fast" # NAS-side path of that same share
 readonly PAPERLESS_NAMESPACE="paperless-ngx"
 readonly PAPERLESS_PVC_NAME="paperless-ngx-media-pvc-v3"
-readonly SOURCE_SUBDIR=""
 readonly LOCAL_MIRROR="/media/hdd/backups/paperless-media"
 readonly PING_ATTEMPTS=30
-readonly MIN_SOURCE_ENTRIES=5 # refuse to rsync --delete from a near-empty source
+readonly SOURCE_SUBDIR=""
+readonly REQUIRED_SUBDIR="documents"
+readonly MIN_SOURCE_ENTRIES=1 # refuse to rsync --delete from a near-empty source
 
 readonly STATE_DIR="$HOME/.local/state"
 readonly LOG="$STATE_DIR/paperless-media-mirror.log"
@@ -90,8 +91,13 @@ check_source() {
     return 1
   fi
 
-  entries=$(find "$src" -maxdepth 1 | wc -l)
+  entries=$(find "$src" -maxdepth 1 -maxdepth 1 | wc -l)
   log "source path OK, contains $entries top-level entries"
+
+  if [[ ! -d "$src/$REQUIRED_SUBDIR" ]]; then
+    log "expected folder '$REQUIRED_SUBDIR' missing in source, aborting to protect the mirror"
+    return 1
+  fi
 
   if ((entries < MIN_SOURCE_ENTRIES)); then
     log "source has suspiciously few entries ($entries), aborting to protect the mirror."
