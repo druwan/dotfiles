@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-{{ if eq .chezmoi.os "linux" -}}
+{{ if and (eq .chezmoi.os "linux") (eq .chezmoi.hostname "satsumas") -}}
 # re-runs whenever one of these hashes changes:
 # service: {{ includeTemplate "homelab-cleanup.service" . | sha256sum }}
 # timer:   {{ includeTemplate "homelab-cleanup.timer" . | sha256sum }}
