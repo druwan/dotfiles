@@ -10,9 +10,8 @@ etc/systemd
 {{- end }}
 
 {{- if ne .chezmoi.os "darwin" }}
-Library/LaunchAgents/com.druwan.restic-backup.plist
-Library/LaunchAgents
 Library
+.local/bin/privaterc_sync
 {{- end }}
 
 {{- if ne .chezmoi.hostname "malli" }}
